@@ -1,17 +1,18 @@
 name: ストーリーズ自動投稿
 
 on:
-  schedule:
-    # GitHubの時刻はUTC（日本時間 - 9時間）。遅延に備えて少し早めに起動し、スクリプト側で投稿時刻まで待つ
-    - cron: "40 1 * * *"   # 日本時間 10:40 起動 → 土日祝なら 11:00 に投稿
-    - cron: "40 5 * * *"   # 日本時間 14:40 起動 → 平日なら 15:00 に投稿
+  # メインの起動は cron-job.org から（毎日10:58と14:58に mode=scheduled で呼ばれる）
   workflow_dispatch:
     inputs:
       mode:
-        description: "dry-run: 予定を表示するだけ / post-now: 今すぐ投稿（テスト）"
+        description: "scheduled: 定時実行 / dry-run: 予定を表示するだけ / post-now: 今すぐ投稿（テスト）"
         type: choice
-        options: [dry-run, post-now]
+        options: [dry-run, post-now, scheduled]
         default: dry-run
+  # 予備。GitHubの定時実行は遅れることがあるが、投稿済みならスキップされ、遅すぎれば投稿しない
+  schedule:
+    - cron: "40 1 * * *"   # 日本時間 10:40
+    - cron: "40 5 * * *"   # 日本時間 14:40
 
 permissions:
   contents: write
@@ -23,9 +24,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -35,18 +36,13 @@ jobs:
         env:
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          MODE: ${{ github.event_name == 'schedule' && 'scheduled' || inputs.mode }}
         run: |
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            if [ "${{ github.event.schedule }}" = "40 1 * * *" ]; then
-              python post_story.py --slot holiday
-            else
-              python post_story.py --slot weekday
-            fi
-          elif [ "${{ inputs.mode }}" = "post-now" ]; then
-            python post_story.py --now --force
-          else
-            python post_story.py --dry-run
-          fi
+          case "$MODE" in
+            scheduled) python post_story.py ;;
+            post-now)  python post_story.py --now --force ;;
+            *)         python post_story.py --dry-run ;;
+          esac
 
       # 投稿ログを残す。公開リポジトリは60日間更新がないと定期実行が止まるので、その対策も兼ねる
       - name: ログを保存
@@ -56,4 +52,4 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add posts.log
-          git diff --cached --quiet || (git commit -m "投稿ログ" && git push)
+          git diff --cached --quiet || (git commit -m "投稿ログ" && git pull --rebase && git push)
