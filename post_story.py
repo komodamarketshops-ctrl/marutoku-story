@@ -1,12 +1,13 @@
 """丸徳マーケットのInstagramストーリーズに営業時間の画像を自動投稿する。
 
-GitHub Actions から平日15時・土日祝11時（日本時間）の少し前に呼ばれ、
-投稿時刻まで待ってから投稿する。画像は images/ のJPEGを1日1枚、ファイル名順に使う。
+cron-job.org が毎日10:58と14:58（日本時間）にGitHub Actionsを起動し、
+今日の投稿時刻（平日15時・土日祝11時）の直前なら、時刻まで待ってから投稿する。
+GitHub自体の定時実行は遅れることがあるので予備として残し、同じ判定で動かす。
+画像は images/ のJPEGを1日1枚、ファイル名順に使う。
 
 使い方:
+  python post_story.py                    定時実行（投稿時刻の直前なら待って投稿、それ以外は何もしない）
   python post_story.py --dry-run          今日〜2週間分の予定を表示するだけ（投稿しない）
-  python post_story.py --slot weekday     平日枠として実行（今日が平日なら15時に投稿）
-  python post_story.py --slot holiday     土日祝枠として実行（今日が土日祝なら11時に投稿）
   python post_story.py --now --force      今すぐ投稿（テスト用）
 """
 import argparse
@@ -30,20 +31,38 @@ LOG_FILE = BASE_DIR / "posts.log"
 WEEKDAY_TIME = dt.time(15, 0)
 HOLIDAY_TIME = dt.time(11, 0)
 ROTATION_START = dt.date(2026, 1, 1)  # この日を1枚目として順番に回す
-MAX_WAIT_SECONDS = 40 * 60
+
+# 店休日。この日は投稿しない（"YYYY-MM-DD" の形で追加する）
+CLOSED_DAYS = {
+    "2026-12-31",
+    "2027-01-01",
+    "2027-01-02",
+}
+EARLY_WINDOW = dt.timedelta(minutes=40)  # これより前に起動されたら、まだ早いので何もしない
+LATE_WINDOW = dt.timedelta(minutes=90)  # これより遅れたら投稿せず、失敗として知らせる
 MAX_IMAGE_BYTES = 8 * 1024 * 1024  # Instagramの上限
+
+
+def is_closed(day):
+    return day.isoformat() in CLOSED_DAYS
 
 
 def is_holiday(day):
     return day.weekday() >= 5 or jpholiday.is_holiday(day)
 
 
-def slot_for(day):
-    return "holiday" if is_holiday(day) else "weekday"
-
-
 def post_time_for(day):
     return HOLIDAY_TIME if is_holiday(day) else WEEKDAY_TIME
+
+
+def decide(now):
+    """定時実行で何をするか決める。("early" | "wait" | "late", 今日の投稿予定時刻)"""
+    target = dt.datetime.combine(now.date(), post_time_for(now.date()), JST)
+    if now < target - EARLY_WINDOW:
+        return "early", target
+    if now > target + LATE_WINDOW:
+        return "late", target
+    return "wait", target
 
 
 def list_images():
@@ -123,13 +142,15 @@ def dry_run(images):
         label = "土日祝" if is_holiday(day) else "平日"
         name = jpholiday.is_holiday_name(day)
         extra = f"（{name}）" if name else ""
+        if is_closed(day):
+            print(f"{day:%m/%d}({'月火水木金土日'[day.weekday()]}) 店休日のため投稿なし")
+            continue
         print(f"{day:%m/%d}({'月火水木金土日'[day.weekday()]}) {label}{extra} "
               f"{post_time_for(day):%H:%M}  {pick_image(day, images).name}")
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--slot", choices=["weekday", "holiday"])
     parser.add_argument("--now", action="store_true", help="時刻・曜日を無視してすぐ投稿")
     parser.add_argument("--force", action="store_true", help="今日すでに投稿済みでも投稿")
     parser.add_argument("--dry-run", action="store_true")
@@ -141,19 +162,24 @@ def main():
         return
 
     today = dt.datetime.now(JST).date()
-    if not args.now:
-        if args.slot != slot_for(today):
-            print(f"今日は{'土日祝' if is_holiday(today) else '平日'}なので、この枠({args.slot})では投稿しません")
-            return
-        target = dt.datetime.combine(today, post_time_for(today), JST)
-        wait = (target - dt.datetime.now(JST)).total_seconds()
-        if 0 < wait <= MAX_WAIT_SECONDS:
-            print(f"{target:%H:%M} まで {int(wait)} 秒待ちます")
-            time.sleep(wait)
-
     if already_posted(today) and not args.force:
         print("今日はすでに投稿済みです")
         return
+
+    if not args.now:
+        if is_closed(today):
+            print("今日は店休日なので投稿しません")
+            return
+        action, target = decide(dt.datetime.now(JST))
+        if action == "early":
+            print(f"今日の投稿は {target:%H:%M} なので、この起動では何もしません")
+            return
+        if action == "late":
+            sys.exit(f"今日の投稿時刻 {target:%H:%M} を過ぎても起動されなかったため、今日は投稿しませんでした")
+        wait = (target - dt.datetime.now(JST)).total_seconds()
+        if wait > 0:
+            print(f"{target:%H:%M} まで {int(wait)} 秒待ちます")
+            time.sleep(wait)
 
     ig_user_id = os.environ.get("IG_USER_ID")
     token = os.environ.get("IG_ACCESS_TOKEN")
