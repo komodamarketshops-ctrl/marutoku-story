@@ -26,6 +26,7 @@ JST = ZoneInfo("Asia/Tokyo")
 GRAPH = "https://graph.facebook.com/v23.0"
 BASE_DIR = Path(__file__).resolve().parent
 IMAGES_DIR = BASE_DIR / "images"
+EXTRA_DIR = BASE_DIR / "images_extra"
 LOG_FILE = BASE_DIR / "posts.log"
 
 WEEKDAY_TIME = dt.time(15, 0)
@@ -37,6 +38,14 @@ CLOSED_DAYS = {
     "2026-12-31",
     "2027-01-01",
     "2027-01-02",
+}
+
+# いつもの画像に続けて追加で投稿する日。画像は images_extra/ に置く
+EXTRA_POSTS = {
+    "2026-12-27": "yearend_1.jpg",
+    "2026-12-28": "yearend_2.jpg",
+    "2026-12-29": "yearend_3.jpg",
+    "2026-12-30": "yearend_1.jpg",
 }
 EARLY_WINDOW = dt.timedelta(minutes=40)  # これより前に起動されたら、まだ早いので何もしない
 LATE_WINDOW = dt.timedelta(minutes=90)  # これより遅れたら投稿せず、失敗として知らせる
@@ -76,12 +85,23 @@ def pick_image(day, images):
     return images[(day - ROTATION_START).days % len(images)]
 
 
+def extra_image_for(day):
+    name = EXTRA_POSTS.get(day.isoformat())
+    if not name:
+        return None
+    image = EXTRA_DIR / name
+    if not image.exists():
+        sys.exit(f"images_extra/{name} が見つかりません")
+    return image
+
+
 def image_url(image):
+    folder = image.parent.name
     repo = os.environ.get("GITHUB_REPOSITORY")
     ref = os.environ.get("GITHUB_SHA", "main")
     if not repo:
-        return f"(GitHub上で実行したときのURL)/images/{image.name}"
-    return f"https://raw.githubusercontent.com/{repo}/{ref}/images/{quote(image.name)}"
+        return f"(GitHub上で実行したときのURL)/{folder}/{image.name}"
+    return f"https://raw.githubusercontent.com/{repo}/{ref}/{folder}/{quote(image.name)}"
 
 
 def already_posted(day):
@@ -145,8 +165,10 @@ def dry_run(images):
         if is_closed(day):
             print(f"{day:%m/%d}({'月火水木金土日'[day.weekday()]}) 店休日のため投稿なし")
             continue
+        extra_image = extra_image_for(day)
         print(f"{day:%m/%d}({'月火水木金土日'[day.weekday()]}) {label}{extra} "
-              f"{post_time_for(day):%H:%M}  {pick_image(day, images).name}")
+              f"{post_time_for(day):%H:%M}  {pick_image(day, images).name}"
+              + (f" ＋ 追加 {extra_image.name}" if extra_image else ""))
 
 
 def main():
@@ -186,9 +208,14 @@ def main():
     if not ig_user_id or not token:
         sys.exit("IG_USER_ID と IG_ACCESS_TOKEN を設定してください")
 
+    extra_image = extra_image_for(today)  # 投稿前に確認し、画像がなければ何も投稿せずに止める
     image = pick_image(today, images)
     media_id = publish_story(image_url(image), ig_user_id, token)
     log(f"{today.isoformat()} 投稿 {image.name} (media_id={media_id})")
+
+    if extra_image:
+        media_id = publish_story(image_url(extra_image), ig_user_id, token)
+        log(f"{today.isoformat()} 追加投稿 {extra_image.name} (media_id={media_id})")
 
 
 if __name__ == "__main__":
