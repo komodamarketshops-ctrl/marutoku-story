@@ -33,7 +33,8 @@ WEEKDAY_TIME = dt.time(15, 0)
 HOLIDAY_TIME = dt.time(11, 0)
 ROTATION_START = dt.date(2026, 1, 1)  # この日を1枚目として順番に回す
 
-# 店休日。この日は投稿しない（"YYYY-MM-DD" の形で追加する）
+# 店休日。いつもの画像は投稿しない（"YYYY-MM-DD" の形で追加する）
+# EXTRA_POSTS にもある日は、その画像だけを投稿する
 CLOSED_DAYS = {
     "2026-12-31",
     "2027-01-01",
@@ -46,6 +47,9 @@ EXTRA_POSTS = {
     "2026-12-28": "yearend_2.jpg",
     "2026-12-29": "yearend_3.jpg",
     "2026-12-30": "yearend_1.jpg",
+    "2026-12-31": "yearend_2.jpg",
+    "2027-01-01": "yearend_3.jpg",
+    "2027-01-02": "yearend_1.jpg",
 }
 EARLY_WINDOW = dt.timedelta(minutes=40)  # これより前に起動されたら、まだ早いので何もしない
 LATE_WINDOW = dt.timedelta(minutes=90)  # これより遅れたら投稿せず、失敗として知らせる
@@ -162,10 +166,11 @@ def dry_run(images):
         label = "土日祝" if is_holiday(day) else "平日"
         name = jpholiday.is_holiday_name(day)
         extra = f"（{name}）" if name else ""
-        if is_closed(day):
-            print(f"{day:%m/%d}({'月火水木金土日'[day.weekday()]}) 店休日のため投稿なし")
-            continue
         extra_image = extra_image_for(day)
+        if is_closed(day):
+            print(f"{day:%m/%d}({'月火水木金土日'[day.weekday()]}) 店休日 "
+                  + (f"{post_time_for(day):%H:%M}  {extra_image.name} のみ" if extra_image else "投稿なし"))
+            continue
         print(f"{day:%m/%d}({'月火水木金土日'[day.weekday()]}) {label}{extra} "
               f"{post_time_for(day):%H:%M}  {pick_image(day, images).name}"
               + (f" ＋ 追加 {extra_image.name}" if extra_image else ""))
@@ -188,8 +193,10 @@ def main():
         print("今日はすでに投稿済みです")
         return
 
+    closed = is_closed(today)
+    extra_image = extra_image_for(today)  # 投稿前に確認し、画像がなければ何も投稿せずに止める
     if not args.now:
-        if is_closed(today):
+        if closed and not extra_image:
             print("今日は店休日なので投稿しません")
             return
         action, target = decide(dt.datetime.now(JST))
@@ -208,7 +215,11 @@ def main():
     if not ig_user_id or not token:
         sys.exit("IG_USER_ID と IG_ACCESS_TOKEN を設定してください")
 
-    extra_image = extra_image_for(today)  # 投稿前に確認し、画像がなければ何も投稿せずに止める
+    if closed and extra_image:
+        media_id = publish_story(image_url(extra_image), ig_user_id, token)
+        log(f"{today.isoformat()} 投稿 {extra_image.name} 店休日 (media_id={media_id})")
+        return
+
     image = pick_image(today, images)
     media_id = publish_story(image_url(image), ig_user_id, token)
     log(f"{today.isoformat()} 投稿 {image.name} (media_id={media_id})")
